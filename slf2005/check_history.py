@@ -1,8 +1,8 @@
-"""Audit a new monthly h0 file before interpreting SLF. Read-only, no model invocation.
+"""Audit a monthly h0 file before interpreting SLF. Read-only, no model invocation.
 
     python3 slf2005/check_history.py /path/to/*.cam.h0.2005-*.nc
 
-The reported maxima indicate activity. They are neither global means nor budgets.
+The reported maxima indicate whether each process is active.
 """
 import argparse
 from pathlib import Path
@@ -16,7 +16,7 @@ TENDENCIES = ("MNUCCTO","NNUCCTO","MNUCCCO","NNUCCCO","NSACWIO")
 
 def audit(ds):
     grid(ds)
-    if ds["isotherms_mpc"].units != "K" or ds["slfbins"].units != "1":
+    if ds["slfbins"].units != "1":
         raise ValueError("Check CAM coordinate units")
     for suffix in ("", "_NONSIM"):
         var = ds["CLD_ISOTM_SLF" + suffix]
@@ -33,10 +33,11 @@ def audit(ds):
             if np.any(sub < 0) or np.any(sub > full * (1 + 5e-6)):
                 raise ValueError(f"{field} fails the {subset} subset check against {larger}")
     for template in SAMPLES.values():
-        # 0.04*rho < 1 over the terrestrial atmosphere.
-        if np.any(values(ds[template.format(FIELDS[2])]) >
-                  (1 + 5e-6)*values(ds[template.format(FIELDS[1])])):
-            raise ValueError(f"Corrected SLF exceeds legacy SLF for {template}")
+        cloud = values(ds[template.format(FIELDS[0])])
+        for field in FIELDS[1:]:
+            name = template.format(field)
+            if np.any(values(ds[name]) > cloud * (1 + 5e-6)):
+                raise ValueError(f"Numerator exceeds cloud weight in {name}")
     maxima = {}
     for key in TENDENCIES:
         var = ds[key]

@@ -10,9 +10,12 @@ mg = src / "NorESM"
 cam = (mg / "micro_mg_cam.F90").read_text()
 cosp = (src / "physics/cam/cospsimulator_intr.F90").read_text()
 assert "'K', isotherms_mpc_midpoints" in cam and "within 1.0C)', 'K'" in cosp
-assert "sadliq(i,k) = liquid_surface_density(sadliq_old(i,k),rho(i,k))" in (mg / "micro_mg2_0.F90").read_text()
+assert "sadliq(i,k) = liquid_surface_density(dumnc(i,k), pgam(i,k), lamc(i,k), rho(i,k))" in (mg / "micro_mg2_0.F90").read_text()
+# Only two SLF numerator families are allowed on the four samples.
+fields = re.findall(r"call addfld\s*\('((?:CT(?:STOP)?_)?SLF\w*XCLD_ISOTM(?:_NONSIM)?)'", cam)
+assert len(fields) == 8, fields
 for method, template in {"all": "{}_NONSIM", "screen": "{}", "top": "CT_{}", "stop": "CTSTOP_{}"}.items():
-    for index, field in {"area":"SLFXCLD", "old":"SLFOLDXCLD", "mass":"SLFMASSXCLD", "weight":"CLD"}.items():
+    for index, field in {"area":"SLFXCLD", "mass":"SLFMASSXCLD", "weight":"CLD"}.items():
         name = template.format(field + "_ISOTM")
         assert len(name) <= 24
         assert cam.count("call addfld ('%s'," % name) == 1
@@ -21,7 +24,7 @@ for method, template in {"all": "{}_NONSIM", "screen": "{}", "top": "CT_{}", "st
 for name in "NNUCCCO NNUCCTO MNUCCCO MNUCCTO NSACWIO".split():
     for method in ["addfld", "outfld"]:
         assert re.search(r"call "+method+r"\s*\(\s*'"+name+r"\s*'", cam), (method, name)
-print("PASS 12 monthly ratios, four weights, five process fields and shared coordinate units", flush=True)
+print("PASS 8 monthly ratios, four weights, five process fields and shared coordinate units", flush=True)
 coord = """
   integer, parameter :: nisotherms_mpc=9
   real(r8) :: isotherms_mpc_midpoints(9),isotherms_mpc_bounds(2,9)

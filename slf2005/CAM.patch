@@ -1,5 +1,5 @@
 diff --git a/src/NorESM/micro_mg2_0.F90 b/src/NorESM/micro_mg2_0.F90
-index 0d16d2b73f21528f84baec37d5d482088a237a3d..a0ab9737d13598596d9db9849a89eee7ed5a33b0 100644
+index 0d16d2b73f21528f84baec37d5d482088a237a3d..f65c2f533135b879b4b7d59eff5758b98db6f81b 100644
 --- a/src/NorESM/micro_mg2_0.F90
 +++ b/src/NorESM/micro_mg2_0.F90
 @@ -115,6 +115,7 @@ use wv_sat_methods, only: &
@@ -10,55 +10,35 @@ index 0d16d2b73f21528f84baec37d5d482088a237a3d..a0ab9737d13598596d9db9849a89eee7
  use micro_mg_utils, only: &
       r8, &
       pi, &
-@@ -390,7 +391,7 @@ subroutine micro_mg_tend ( &
-      qrtend,                       qstend,                       &
-      nrtend,                       nstend,                       &
-      effc,               effc_fn,            effi,               &
--     sadice, sadliq,               sadsnow,                      &
-+     sadice, sadliq, sadliq_old,   sadsnow,                      &
-      prect,                        preci,                        &
-      nevapr,                       evapsnow,                     &
-      am_evp_st,                                                  &
-@@ -538,6 +539,7 @@ subroutine micro_mg_tend ( &
-   real(r8), intent(out) :: effc_fn(mgncol,nlev)      ! droplet effective radius, assuming nc = 1.e8 kg-1
-   real(r8), intent(out) :: effi(mgncol,nlev)         ! cloud ice effective radius (micron)
-   real(r8), intent(out) :: sadice(mgncol,nlev)       ! cloud ice surface area density (cm2/cm3)
-+  real(r8), intent(out) :: sadliq_old(mgncol,nlev)   ! legacy projected droplet area (m2/kg)
-   real(r8), intent(out) :: sadliq(mgncol,nlev)       ! cloud liquid surface area density (cm2/cm3) !zsm, jks
-   real(r8), intent(out) :: sadsnow(mgncol,nlev)      ! cloud snow surface area density (cm2/cm3)
-   real(r8), intent(out) :: prect(mgncol)             ! surface precip rate (m/s)
-@@ -1192,7 +1194,8 @@ subroutine micro_mg_tend ( &
+@@ -1192,7 +1193,7 @@ subroutine micro_mg_tend ( &
    effc_fn = 10._r8
    effi = 25._r8
    sadice = 0._r8
 -  sadliq = 0._r8 !zsm, jks
-+  sadliq_old = 0._r8
 +  sadliq = 0._r8
    sadsnow = 0._r8
    deffi = 50._r8
  
-@@ -3418,7 +3421,8 @@ subroutine micro_mg_tend ( &
+@@ -3418,7 +3419,7 @@ subroutine micro_mg_tend ( &
             end if
  
             effc(i,k) = (pgam(i,k)+3._r8)/lamc(i,k)/2._r8*1.e6_r8
 -           sadliq(i,k) = dumnc(i,k)/gamma(pgam(i,k)+1._r8)*pi*gamma(pgam(i,k)+3._r8)/(4._r8*lamc(i,k)**2._r8) !zsm, jks
-+           sadliq_old(i,k) = dumnc(i,k)/gamma(pgam(i,k)+1._r8)*pi*gamma(pgam(i,k)+3._r8)/(4._r8*lamc(i,k)**2._r8)
-+           sadliq(i,k) = liquid_surface_density(sadliq_old(i,k),rho(i,k))
++           sadliq(i,k) = liquid_surface_density(dumnc(i,k), pgam(i,k), lamc(i,k), rho(i,k))
  
             !assign output fields for shape here
             lamcrad(i,k)=lamc(i,k)
-@@ -3444,7 +3448,8 @@ subroutine micro_mg_tend ( &
+@@ -3444,7 +3445,7 @@ subroutine micro_mg_tend ( &
             lamcrad(i,k)=0._r8
             pgamrad(i,k)=0._r8
             effc_fn(i,k) = 10._r8
 -           sadliq(i,k)=0._r8 !zsm, jks
-+           sadliq_old(i,k)=0._r8
 +           sadliq(i,k)=0._r8
          end if
       enddo
    enddo
 diff --git a/src/NorESM/micro_mg_cam.F90 b/src/NorESM/micro_mg_cam.F90
-index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989732077ce 100644
+index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e66d10587f549c5300788963dbe0df4a22f42831 100644
 --- a/src/NorESM/micro_mg_cam.F90
 +++ b/src/NorESM/micro_mg_cam.F90
 @@ -626,7 +626,7 @@ subroutine micro_mg_cam_register
@@ -79,7 +59,7 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
  
     precipbins_bounds(1,1) = 0._r8
     precipbins_bounds(2,1) = 1.e-3_r8
-@@ -836,22 +836,48 @@ subroutine micro_mg_cam_init(pbuf2d)
+@@ -836,22 +836,40 @@ subroutine micro_mg_cam_init(pbuf2d)
  
     ! Define new variables
  
@@ -88,32 +68,24 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
 -   call addfld ('SADICEXCLD_ISOTM',     (/'isotherms_mpc'/), 'A', ' ', 'Mean ice surface area density near isotherm * CLD_ISOTM (discard below thick cloud)'    )
 +   call addfld ('SLFXCLD_ISOTM_NONSIM', (/'isotherms_mpc'/), 'A', '1', &
 +                'Corrected area SLF times cloud fraction (all layers)')
-+   call addfld ('SLFOLDXCLD_ISOTM_NONSIM', (/'isotherms_mpc'/), 'A', '1', &
-+                'Legacy area SLF times cloud fraction (all layers)')
 +   call addfld ('SLFMASSXCLD_ISOTM_NONSIM', (/'isotherms_mpc'/), 'A', '1', &
 +                'Cloud condensate mass SLF times cloud fraction (all layers)')
 +   call addfld ('CLD_ISOTM_NONSIM', (/'isotherms_mpc'/), 'A', '1', &
 +                'Cloud fraction weight for SLF (all layers)')
 +   call addfld ('SLFXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
 +                'Corrected area SLF times cloud fraction (screened layers)')
-+   call addfld ('SLFOLDXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
-+                'Legacy area SLF times cloud fraction (screened layers)')
 +   call addfld ('SLFMASSXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
 +                'Cloud condensate mass SLF times cloud fraction (screened layers)')
 +   call addfld ('CLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
 +                'Cloud fraction weight for SLF (screened layers)')
 +   call addfld ('CT_SLFXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
-+                'Corrected area SLF times cloud fraction (legacy cloud top)')
-+   call addfld ('CT_SLFOLDXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
-+                'Legacy area SLF times cloud fraction (legacy cloud top)')
++                'Corrected area SLF times cloud fraction (original cloud top)')
 +   call addfld ('CT_SLFMASSXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
-+                'Cloud condensate mass SLF times cloud fraction (legacy cloud top)')
++                'Cloud condensate mass SLF times cloud fraction (original cloud top)')
 +   call addfld ('CT_CLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
-+                'Cloud fraction weight for SLF (legacy cloud top)')
++                'Cloud fraction weight for SLF (original cloud top)')
 +   call addfld ('CTSTOP_SLFXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
 +                'Corrected area SLF times cloud fraction (opaque-stop cloud top)')
-+   call addfld ('CTSTOP_SLFOLDXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
-+                'Legacy area SLF times cloud fraction (opaque-stop cloud top)')
 +   call addfld ('CTSTOP_SLFMASSXCLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
 +                'Cloud condensate mass SLF times cloud fraction (opaque-stop cloud top)')
 +   call addfld ('CTSTOP_CLD_ISOTM', (/'isotherms_mpc'/), 'A', '1', &
@@ -139,7 +111,7 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
  
     call addfld ('CLD_SLF',        (/'slfbins'/),                       'A', ' ', 'Total cloud fraction in SLF bin (discard below thick cloud)'              )
     call addfld ('CLD_ISOTM_SLF',  (/'isotherms_mpc','slfbins'/),       'A', ' ', 'Total cloud fraction in SLF bin near isotherm (discard below thick cloud)')
-@@ -917,7 +943,7 @@ subroutine micro_mg_cam_init(pbuf2d)
+@@ -917,7 +935,7 @@ subroutine micro_mg_cam_init(pbuf2d)
     call addfld ('NIMELTO  ',(/ 'lev' /), 'A', '1/kg/s  ', 'NI tendency melting'                  )
     call addfld ('NHOMOO   ',(/ 'lev' /), 'A', '1/kg/s  ', 'NC tendency homogeneous freezing'     )
     call addfld ('NIHOMOO  ',(/ 'lev' /), 'A', '1/kg/s  ', 'NI tendency homogeneous freezing'     )
@@ -148,25 +120,21 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
     call addfld ('NSUBIO   ',(/ 'lev' /), 'A', '1/kg/s  ', 'NI tendency evaporation'              )
     call addfld ('NPRCIO   ',(/ 'lev' /), 'A', '1/kg/s  ', 'NI tendency autoconversion snow'      )
     call addfld ('NPRAIO   ',(/ 'lev' /), 'A', '1/kg/s  ', 'NI tendency accretion snow'           )
-@@ -1231,22 +1257,32 @@ subroutine micro_mg_cam_init(pbuf2d)
+@@ -1231,22 +1249,28 @@ subroutine micro_mg_cam_init(pbuf2d)
     end if
  
        ! SLF OUTPUT !zsm, jks
 -   call add_default ('SLFXCLD_ISOTM',        1, ' ')
 +   call add_default ('SLFXCLD_ISOTM_NONSIM', 1, ' ')
-+   call add_default ('SLFOLDXCLD_ISOTM_NONSIM', 1, ' ')
 +   call add_default ('SLFMASSXCLD_ISOTM_NONSIM', 1, ' ')
 +   call add_default ('CLD_ISOTM_NONSIM', 1, ' ')
 +   call add_default ('SLFXCLD_ISOTM', 1, ' ')
-+   call add_default ('SLFOLDXCLD_ISOTM', 1, ' ')
 +   call add_default ('SLFMASSXCLD_ISOTM', 1, ' ')
 +   call add_default ('CLD_ISOTM', 1, ' ')
 +   call add_default ('CT_SLFXCLD_ISOTM', 1, ' ')
-+   call add_default ('CT_SLFOLDXCLD_ISOTM', 1, ' ')
 +   call add_default ('CT_SLFMASSXCLD_ISOTM', 1, ' ')
 +   call add_default ('CT_CLD_ISOTM', 1, ' ')
 +   call add_default ('CTSTOP_SLFXCLD_ISOTM', 1, ' ')
-+   call add_default ('CTSTOP_SLFOLDXCLD_ISOTM', 1, ' ')
 +   call add_default ('CTSTOP_SLFMASSXCLD_ISOTM', 1, ' ')
 +   call add_default ('CTSTOP_CLD_ISOTM', 1, ' ')
 +
@@ -188,16 +156,16 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
  
     call add_default ('CLD_SLF',                      1, ' ')
     call add_default ('CLD_ISOTM_SLF',                1, ' ')
-@@ -1379,6 +1415,8 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
+@@ -1379,6 +1403,8 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
          mg_liq_props, mg_ice_props, avg_diameter, rhoi, rhosn, rhow, rhows, &
          qsmall, mincld
  
-+   use slf_diagnostics, only: slf_column, slf_layer, slf_area, slf_old, slf_mass, slf_weight, &
++   use slf_diagnostics, only: slf_column, slf_layer, slf_area, slf_mass, slf_weight, &
 +                              slf_all, slf_screen, slf_top, slf_stop
     use micro_mg_data, only: MGPacker, MGPostProc, accum_null, accum_mean
  
     use micro_mg1_0, only: micro_mg_tend1_0 => micro_mg_tend
-@@ -1440,22 +1478,15 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
+@@ -1440,22 +1466,15 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
     real(r8), pointer :: des(:,:)          ! Snow effective diameter (m)
  
        ! SLF Calculation - define new variables, etc !zsm, jks
@@ -220,48 +188,19 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
  
     real(r8) :: cld_slf(pcols,nslfbins)
     real(r8) :: cld_isotm_slf(pcols,nisotherms_mpc,nslfbins)
-@@ -1472,8 +1503,9 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
+@@ -1472,8 +1491,9 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
  
     real(r8) :: cldtau(pcols,pver)
     real(r8) :: wgt
 -   logical :: calioptest(pcols)
 -   logical :: cloudtoptest ! jks cloudtop boolean
 +   type(slf_column) :: column_mask
-+   real(r8) :: slf_sample(4,4)                        ! definition, sampling method
-+   real(r8) :: slf_sum(pcols,nisotherms_mpc,4,4)
++   real(r8) :: slf_sample(3,4)                        ! definition, sampling method
++   real(r8) :: slf_sum(pcols,nisotherms_mpc,3,4)
     real(r8), parameter :: abarl = 2.817e-02_r8 ! A coefficient for extinction optical depth
     real(r8), parameter :: bbarl = 1.305_r8 ! b coefficient for extinction optical depth
     real(r8), parameter :: abari = 3.448e-03_r8 ! A coefficient for extinction optical depth
-@@ -1725,6 +1757,8 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
-    real(r8), target :: packed_rel(mgncol,nlev)
-    real(r8), target :: packed_rei(mgncol,nlev)
-    real(r8), target :: packed_sadice(mgncol,nlev)
-+   real(r8), target :: sadliq_old(state%psetcols,pver)
-+   real(r8), target :: packed_sadliq_old(mgncol,nlev)
-    real(r8), target :: packed_sadliq(mgncol,nlev) !zsm, jks
-    real(r8), target :: packed_sadsnow(mgncol,nlev)
-    real(r8), target :: packed_lambdac(mgncol,nlev)
-@@ -2412,6 +2446,10 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
-         accum_method=accum_null)
-    call post_proc%add_field(p(sadliq), p(packed_sadliq), &
-         accum_method=accum_null)                            !zsm, jks
-+   sadliq_old = 0._r8
-+   if (micro_mg_version == 2) then
-+      call post_proc%add_field(p(sadliq_old), p(packed_sadliq_old), accum_method=accum_null)
-+   end if
-    call post_proc%add_field(p(sadsnow), p(packed_sadsnow), &
-         accum_method=accum_null)
-    call post_proc%add_field(p(lambdac), p(packed_lambdac), &
-@@ -2542,7 +2580,7 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
-                  packed_qrtend,          packed_qstend,          &
-                  packed_nrtend,          packed_nstend,          &
-                  packed_rel,     rel_fn_dum,     packed_rei,     &
--                 packed_sadice, packed_sadliq,  packed_sadsnow,  & !zsm, jks
-+                 packed_sadice, packed_sadliq, packed_sadliq_old, packed_sadsnow, &
-                  packed_prect,           packed_preci,           &
-                  packed_nevapr,          packed_evapsnow,        &
-                  packed_am_evp_st,                               &
-@@ -2737,6 +2775,7 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
+@@ -2737,6 +2757,7 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
     ! Note that 'iclwp, iciwp' are used for radiation computation. !
     ! ------------------------------------------------------------ !
  
@@ -269,7 +208,7 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
     icinc = 0._r8
     icwnc = 0._r8
     iciwpst = 0._r8
-@@ -3336,30 +3375,18 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
+@@ -3336,30 +3357,18 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
     ! Written by I Tan & M Komurcu as used in Komurcu et al JGR 2014
     ! Bug fixes & modifications by Z S McGraw, Added to NorESM 111119 jks.
     !
@@ -282,7 +221,7 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
 -   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 -
 -   slfxcld_isotm                     = 0._r8
-+   ! The three fractions share one weight per sampling method. Average
++   ! The two fractions share one weight per sampling method. Average
 +   ! the weighted numerators and weights separately on history tape 1.
 +   slf_sum = 0._r8
     sadliqxcld_isotm                  = 0._r8
@@ -290,10 +229,10 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
     bergoxcld_isotm                   = 0._r8
     bergsoxcld_isotm                  = 0._r8
 -   cld_isotm                         = 0._r8
--
+ 
 -   ct_slfxcld_isotm                  = 0._r8 ! jks
 -   ct_cld_isotm                      = 0._r8 ! jks
- 
+-
 -   slfxcld_isotm_nonsim              = 0._r8
     sadliqxcld_isotm_nonsim           = 0._r8
     sadicexcld_isotm_nonsim           = 0._r8
@@ -303,16 +242,13 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
  
     cld_slf                           = 0._r8
     cld_isotm_slf                     = 0._r8
-@@ -3374,108 +3401,35 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
+@@ -3374,108 +3383,35 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
     precipbinrate_cc                  = 0._r8
     precipbinrate_ct                  = 0._r8
  
 -   ! Calculate variables without accounting for satellite limitations below
 -   ! thick clouds
-+   ! Evaluate once per post-MG2 layer, top down. The screening criterion
-+   ! uses the original in-cloud quantities. Mass SLF uses grid-box cloud
-+   ! water and ice only, without precipitation or the in-cloud clipping.
-    do i=1,ncol
+-   do i=1,ncol
 -    do k=1,pver
 -     if (cld(i,k).gt.0.01 .and. (icimrst(i,k)+icwmrst(i,k)).gt.1.e-7_r8) then
 -
@@ -350,7 +286,10 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
 -     calioptest(i)=.true.
 -   enddo
 -
--   do i=1,ncol
++   ! Evaluate once per post-MG2 layer, top down. The screening criterion
++   ! uses the original in-cloud quantities. Mass SLF uses grid-box cloud
++   ! water and ice only, without precipitation or the in-cloud clipping.
+    do i=1,ncol
 -    do k=1,pver
 -     if (cld(i,k).gt.0.01 .and. (icimrst(i,k)+icwmrst(i,k)).gt.1.e-7_r8) then
 -       if (calioptest(i)) then
@@ -415,7 +354,7 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
 +      column_mask = slf_column()
 +      do k=top_lev,pver
 +         call slf_layer(column_mask, cld(i,k), icimrst(i,k)+icwmrst(i,k), cldtau(i,k), &
-+                        state_loc%t(i,k), sadliq_old(i,k), sadliq_grid(i,k), sadice_grid(i,k), &
++                        state_loc%t(i,k), sadliq_grid(i,k), sadice_grid(i,k), &
 +                        max(0._r8,state_loc%q(i,k,ixcldliq)), max(0._r8,state_loc%q(i,k,ixcldice)), &
 +                        isotherms_mpc_bounds, slfbins_bounds, slf_sample, t, s)
 +         if (s == 0) cycle
@@ -440,25 +379,21 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
  
     do i=1,ncol
        do pr=1,nprecipbins
-@@ -3608,22 +3562,32 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
+@@ -3608,22 +3544,28 @@ subroutine micro_mg_cam_tend_pack(state, ptend, dtime, pbuf, mgncol, mgcols, nle
     call outfld('CLDFSNOW',    cldfsnow,    psetcols, lchnk, avg_subcol_field=use_subcol_microp)
  
     !SLF output - print to history files !zsm, jks
 -   call outfld( 'SLFXCLD_ISOTM',        slfxcld_isotm,         pcols,lchnk )
 +   call outfld('SLFXCLD_ISOTM_NONSIM', slf_sum(:,:,slf_area,slf_all), pcols, lchnk)
-+   call outfld('SLFOLDXCLD_ISOTM_NONSIM', slf_sum(:,:,slf_old,slf_all), pcols, lchnk)
 +   call outfld('SLFMASSXCLD_ISOTM_NONSIM', slf_sum(:,:,slf_mass,slf_all), pcols, lchnk)
 +   call outfld('CLD_ISOTM_NONSIM', slf_sum(:,:,slf_weight,slf_all), pcols, lchnk)
 +   call outfld('SLFXCLD_ISOTM', slf_sum(:,:,slf_area,slf_screen), pcols, lchnk)
-+   call outfld('SLFOLDXCLD_ISOTM', slf_sum(:,:,slf_old,slf_screen), pcols, lchnk)
 +   call outfld('SLFMASSXCLD_ISOTM', slf_sum(:,:,slf_mass,slf_screen), pcols, lchnk)
 +   call outfld('CLD_ISOTM', slf_sum(:,:,slf_weight,slf_screen), pcols, lchnk)
 +   call outfld('CT_SLFXCLD_ISOTM', slf_sum(:,:,slf_area,slf_top), pcols, lchnk)
-+   call outfld('CT_SLFOLDXCLD_ISOTM', slf_sum(:,:,slf_old,slf_top), pcols, lchnk)
 +   call outfld('CT_SLFMASSXCLD_ISOTM', slf_sum(:,:,slf_mass,slf_top), pcols, lchnk)
 +   call outfld('CT_CLD_ISOTM', slf_sum(:,:,slf_weight,slf_top), pcols, lchnk)
 +   call outfld('CTSTOP_SLFXCLD_ISOTM', slf_sum(:,:,slf_area,slf_stop), pcols, lchnk)
-+   call outfld('CTSTOP_SLFOLDXCLD_ISOTM', slf_sum(:,:,slf_old,slf_stop), pcols, lchnk)
 +   call outfld('CTSTOP_SLFMASSXCLD_ISOTM', slf_sum(:,:,slf_mass,slf_stop), pcols, lchnk)
 +   call outfld('CTSTOP_CLD_ISOTM', slf_sum(:,:,slf_weight,slf_stop), pcols, lchnk)
 +
@@ -482,10 +417,10 @@ index 4371f6d7d3ac15eb4d15656b2428c193fe9a1a16..e41b21a7ac8cd8b455df2466b626f989
     call outfld( 'CLD_ISOTM_SLF',                cld_isotm_slf,        pcols,lchnk )
 diff --git a/src/NorESM/slf_diagnostics.F90 b/src/NorESM/slf_diagnostics.F90
 new file mode 100644
-index 0000000000000000000000000000000000000000..b5e17cd81eed63fc4549b1789f8e8baca080ac4b
+index 0000000000000000000000000000000000000000..b8e886ae082127e6a9a011a402eaef8bbe9aa5ef
 --- /dev/null
 +++ b/src/NorESM/slf_diagnostics.F90
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,84 @@
 +! One pass down an MG2 column. Diagnostics only, no feedback to microphysics.
 +module slf_diagnostics
 +  use iso_fortran_env, only: r8 => real64
@@ -493,7 +428,7 @@ index 0000000000000000000000000000000000000000..b5e17cd81eed63fc4549b1789f8e8bac
 +  implicit none
 +  private
 +
-+  integer, parameter, public :: slf_area=1, slf_old=2, slf_mass=3, slf_weight=4
++  integer, parameter, public :: slf_area=1, slf_mass=2, slf_weight=3
 +  integer, parameter, public :: slf_all=1, slf_screen=2, slf_top=3, slf_stop=4
 +  type, public :: slf_column
 +     logical :: visible=.true., searching=.true., searching_stop=.true.
@@ -502,27 +437,33 @@ index 0000000000000000000000000000000000000000..b5e17cd81eed63fc4549b1789f8e8bac
 +
 +contains
 +
-+  pure real(r8) function liquid_surface_density(projected, rho)
-+    ! Projected area (m2/kg) to full droplet area per volume (cm2/cm3).
-+    real(r8), intent(in) :: projected, rho
-+    liquid_surface_density = 4._r8 * rho * 1.e-2_r8 * projected
++  pure real(r8) function liquid_surface_density(nc, mu, lambda, rho)
++    ! Full spherical area pi*D^2 integrated over the MG2 gamma size distribution.
++    ! E[D^2] = (mu+1)*(mu+2)/lambda^2. Nc is per kg, lambda in m^-1.
++    real(r8), intent(in) :: nc, mu, lambda, rho
++    real(r8), parameter :: pi = acos(-1._r8)
++    liquid_surface_density = 0._r8
++    if (lambda > 0._r8) then
++       ! rho converts to m^2/m^3 and 1.e-2 converts to cm^2/cm^3.
++       liquid_surface_density = pi * nc * (mu+1._r8) * (mu+2._r8) * rho * 1.e-2_r8 / lambda**2
++    end if
 +  end function liquid_surface_density
 +
-+  pure subroutine slf_layer(column, cloud, in_cloud, tau, temp, aold, al, ai, ql, qi, &
++  pure subroutine slf_layer(column, cloud, in_cloud, tau, temp, al, ai, ql, qi, &
 +                            tbounds, sbounds, sample, tbin, sbin)
 +    type(slf_column), intent(inout) :: column
-+    real(r8), intent(in) :: cloud, in_cloud, tau, temp, aold, al, ai, ql, qi
++    real(r8), intent(in) :: cloud, in_cloud, tau, temp, al, ai, ql, qi
 +    real(r8), intent(in) :: tbounds(:,:), sbounds(:,:)
-+    real(r8), intent(out) :: sample(4,4)
++    real(r8), intent(out) :: sample(3,4)
 +    integer, intent(out) :: tbin, sbin
 +    logical :: take(4), candidate
-+    real(r8) :: fraction(4)
++    real(r8) :: fraction(3)
 +    integer :: j
 +
 +    sample = 0._r8
 +    tbin = 0
 +    sbin = 0
-+    ! Preserve the legacy comparison literals and eligibility test.
++    ! Preserve the original comparison literals and eligibility test.
 +    if (.not. (cloud > 0.01 .and. in_cloud > 1.e-7_r8)) return
 +
 +    ! Choose tops BEFORE temperature binning. An opaque layer is included
@@ -536,12 +477,11 @@ index 0000000000000000000000000000000000000000..b5e17cd81eed63fc4549b1789f8e8bac
 +    if (candidate) column%searching = .false.
 +    if (candidate .or. tau >= 3._r8) column%searching_stop = .false.
 +
-+    ! Use the same support for all ratios. Never divide by missing condensate.
-+    if (.not. all(ieee_is_finite([aold,al,ai,ql,qi]))) return
-+    if (min(aold,al,ai,ql,qi) < 0._r8) return
-+    if (min(al+ai,aold+ai,ql+qi) <= 0._r8) return
++    ! Use the same support for both ratios. Never divide by missing condensate.
++    if (.not. all(ieee_is_finite([al,ai,ql,qi]))) return
++    if (min(al,ai,ql,qi) < 0._r8) return
++    if (min(al+ai,ql+qi) <= 0._r8) return
 +    fraction(slf_area) = al/(al+ai)
-+    fraction(slf_old) = aold/(aold+ai)
 +    fraction(slf_mass) = ql/(ql+qi)
 +    fraction(slf_weight) = 1._r8
 +    do j=1,4
